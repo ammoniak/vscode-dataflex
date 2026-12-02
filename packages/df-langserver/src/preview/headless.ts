@@ -173,7 +173,12 @@ export function renderPage(
 <title>DataFlex preview check</title>
 <script>var sDfPreloadTheme = ${JSON.stringify(theme)}; var bDfDebug = false;</script>
 ${head}
-<style>html, body { height: 100%; margin: 0; } #viewport { width: 100%; height: 100%; }</style>
+<style>
+html, body { height: 100%; margin: 0; } #viewport { width: 100%; height: 100%; }
+/* Read through --dump-dom, never looked at. Laid out, its unwrapped lines widened the page to
+   several times the window and put a horizontal scrollbar in every screenshot. */
+#report { display: none; }
+</style>
 </head>
 <body>
 <div id="viewport"></div>

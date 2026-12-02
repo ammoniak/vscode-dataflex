@@ -79,14 +79,30 @@
     the file is being typed in, each of them does it again every few keystrokes.
     `pbFocusFirstOnShow`, the framework's own switch, covers only the first.
 
-    So the DOM call is neutered for everything inside the drawing. The framework's own bookkeeping
-    -- `objFocus`, which remembers which object has the focus -- runs exactly as before; the
-    browser is simply never told. Everything outside the viewport still focuses normally, which is
-    what leaves the webview host's own handling of the panel alone. A `<dialog>` needs the second
+    So the DOM call is neutered for everything the framework drew, wherever on the page it put it.
+    The framework's own bookkeeping -- `objFocus`, which remembers which object has the focus --
+    runs exactly as before; the browser is simply never told. The page's own banner and problems
+    list still focus normally, so the layout picker stays usable from the keyboard. A `<dialog>` needs the second
     patch because its focusing is a step the browser takes on its own rather than a call to
     `focus()`: marking it inert for the length of the call leaves nothing in it to focus, and it
     still opens, still lands in the top layer and still matches `:modal`.
   */
+  /*
+    Whether an element is the page's own -- the banner with the layout picker, the problems list --
+    rather than the framework's. Only those may take the focus. Asking "is it inside the viewport"
+    instead missed everything the framework draws outside it: a `cWebFloatingPanel` is put on the
+    page itself, and `DemoDynamicObjects.wo`'s cart list focused itself from there.
+  */
+  function isOwnChrome(eElem) {
+    var aOwn = [document.getElementById('dfpreview-banner'), document.getElementById('dfpreview-problems')];
+    for (var i = 0; i < aOwn.length; i++) {
+      if (aOwn[i] && aOwn[i].contains(eElem)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   [
     [window.HTMLElement, 'focus'],
     // `df.WebForm#focus` selects the text after focusing, and selecting an input focuses it: the
@@ -101,8 +117,7 @@
     }
     var fNative = oType.prototype[sName];
     oType.prototype[sName] = function () {
-      var eViewport = document.getElementById('viewport');
-      if (eViewport && eViewport.contains(this)) {
+      if (!isOwnChrome(this)) {
         return;
       }
       return fNative.apply(this, arguments);
@@ -354,7 +369,10 @@
     var box = document.createElement('details');
     box.id = 'dfpreview-problems';
     if (problems.length === 0) {
+      // Inline as well as `hidden`: the theme's stylesheets give `details` a display of their own,
+      // which beats the attribute and left an empty "Details" line above the drawing.
       box.hidden = true;
+      box.style.display = 'none';
       return box;
     }
     var summary = document.createElement('summary');
@@ -364,7 +382,12 @@
     for (var i = 0; i < problems.length; i++) {
       var item = document.createElement('li');
       var where = document.createElement('span');
-      where.textContent = 'line ' + (problems[i].range.start.line + 1);
+      // Mirrors `problemWhere` in `preview.ts`: a class subobject's problem is in the class's file.
+      var file = problems[i].file;
+      where.textContent =
+        (file ? file.slice(Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) + 1) + ' ' : '') +
+        'line ' +
+        (problems[i].range.start.line + 1);
       item.appendChild(where);
       item.appendChild(document.createTextNode(' ' + problems[i].message));
       list.appendChild(item);

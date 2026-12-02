@@ -192,7 +192,8 @@ describe('property values', () => {
 
   it('carries over a default a class sets on itself', () => {
     expect(classOf(build(VIEW), 'oCustomerCity')?.props.pbShowLabel).toBe(false);
-    expect(classOf(build(VIEW), 'oCustomerName')?.props.pbShowLabel).toBeUndefined();
+    // cWebForm's own declared default.
+    expect(classOf(build(VIEW), 'oCustomerName')?.props.pbShowLabel).toBe('1');
   });
 
   it('reads a plain Define with an explicit value', () => {
@@ -236,7 +237,7 @@ describe('property values', () => {
 });
 
 describe('what cannot be drawn', () => {
-  it('drops an object whose class has no JavaScript counterpart, and says so', () => {
+  it('drops a non-visual object without a word, as the running application does', () => {
     const model = build(
       [
         'Object oCustomer is a cWebView',
@@ -247,7 +248,42 @@ describe('what cannot be drawn', () => {
       ].join('\n')
     );
     expect(find(model, 'oCustomerDD')).toBeUndefined();
-    expect(model.problems[0]?.message).toContain('cCustomerDataDictionary');
+    expect(model.problems).toEqual([]);
+  });
+
+  it('reports a class the index does not know, which is a typo or a missing Use', () => {
+    const model = build(
+      [
+        'Object oCustomer is a cWebView',
+        '    Object oName is a cWebFrom',
+        '    End_Object',
+        'End_Object',
+        ''
+      ].join('\n')
+    );
+    expect(find(model, 'oName')).toBeUndefined();
+    expect(model.problems).toHaveLength(1);
+    expect(model.problems[0]?.message).toContain('cWebFrom');
+    expect(model.problems[0]?.message).toContain('missing Use');
+    expect(model.problems[0]?.file).toBeUndefined();
+  });
+
+  it('reports a web control that has no JavaScript class', () => {
+    const model = build(
+      [
+        'Class cWebBaseUIObject is a cObject',
+        'End_Class',
+        'Class cOddControl is a cWebBaseUIObject',
+        'End_Class',
+        'Object oCustomer is a cWebView',
+        '    Object oOdd is a cOddControl',
+        '    End_Object',
+        'End_Object',
+        ''
+      ].join('\n')
+    );
+    expect(model.problems).toHaveLength(1);
+    expect(model.problems[0]?.message).toContain('oOdd is a cOddControl');
   });
 
   it('reports a file with nothing renderable instead of an empty view', () => {
@@ -317,5 +353,232 @@ describe('source ranges', () => {
       'C:\\ws\\AppSrc\\cWidget.pkg'
     );
     expect(model.ranges['oPreviewHostView.oPreviewHostPanel.oPreviewControl']?.range.start.line).toBe(0);
+  });
+});
+
+describe('what a class sets at construction, and only that', () => {
+  // A class, and a view using it, in one file: the class body is read from the parsed buffer.
+  const SOURCE = [
+    'Class cNumberForm is a cWebForm',
+    '    Procedure Construct_Object',
+    '        Forward Send Construct_Object',
+    '        Set psLabel to "Amount"',
+    '        If (True) Begin',
+    '            Set peLabelAlign to alignRight',
+    '        End',
+    '        Object oInConstruct is a cWebForm',
+    '        End_Object',
+    '    End_Procedure',
+    '',
+    '    // Runs after a DDO is attached, against its data -- never at construction.',
+    '    Procedure AfterAttachDDO',
+    '        Set psLabel to "Numeric"',
+    '        Set pbShowLabel to False',
+    '        Object oInMethod is a cWebForm',
+    '        End_Object',
+    '    End_Procedure',
+    '',
+    '    Function LabelFor Returns String',
+    '        Set peLabelAlign to alignCenter',
+    '        Function_Return ""',
+    '    End_Function',
+    'End_Class',
+    '',
+    'Object oOrder is a cWebView',
+    '    Object oPanel is a cWebPanel',
+    '        Object oTotal is a cNumberForm',
+    '        End_Object',
+    '    End_Object',
+    'End_Object',
+    ''
+  ].join('\n');
+
+  it('takes Construct_Object, including its blocks, as the class default', () => {
+    const props = classOf(build(SOURCE), 'oTotal')?.props;
+    expect(props?.psLabel).toBe('Amount');
+    expect(props?.peLabelAlign).toBe(2);
+  });
+
+  it('ignores a Set in any other method of the class', () => {
+    // cWebForm's AfterAttachDDO sets psInputMode to "decimal" and then "numeric" on two branches;
+    // read as defaults, every form in every view got the numeric keyboard hint.
+    const props = classOf(build(SOURCE), 'oTotal')?.props;
+    // The declared True, not AfterAttachDDO's False; Construct_Object's alignRight, not alignCenter.
+    expect(props?.pbShowLabel).toBe('1');
+    expect(props?.psLabel).toBe('Amount');
+    expect(props?.peLabelAlign).toBe(2);
+  });
+
+  it('expands subobjects declared in Construct_Object, not those in other methods', () => {
+    const total = find(build(SOURCE), 'oTotal');
+    expect(total?.aObjs.map((child) => (child as { sName: string }).sName)).toEqual([
+      'oInConstruct'
+    ]);
+  });
+});
+
+describe('responsive rules a class declares', () => {
+  const MODES = 'C:\DfPkg\Web_UI\AppSrc\Modes.pkg';
+  const MODE_SOURCE = ['Define rmTablet for 20', 'Define rmMobile for 30', ''].join('\n');
+  const SOURCE = [
+    'Class cZoomView is a cWebView',
+    '    Procedure Construct_Object',
+    '        Forward Send Construct_Object',
+    '        WebSetResponsive piColumnCount rmTablet to 8',
+    '        WebSetResponsive piColumnCount rmMobile to 4',
+    '    End_Procedure',
+    '',
+    '    Procedure OnShow',
+    '        WebSetResponsive piColumnCount rmMobile to 2',
+    '    End_Procedure',
+    'End_Class',
+    '',
+    'Object oZoom is a cZoomView',
+    '    Set piColumnCount to 10',
+    '    WebSetResponsive piColumnCount rmTablet to 6',
+    'End_Object',
+    ''
+  ].join('\n');
+
+  function buildFor(mode: number | undefined) {
+    const index = new SymbolIndex();
+    index.indexFile(LIB, LIBRARY);
+    index.indexFile(CONSTANTS, CONSTANT_SOURCE);
+    index.indexFile(MODES, MODE_SOURCE);
+    index.indexFile(FILE, SOURCE);
+    const files: Record<string, string> = {
+      [LIB]: LIBRARY,
+      [CONSTANTS]: CONSTANT_SOURCE,
+      [MODES]: MODE_SOURCE
+    };
+    return buildPreviewModel(parseSource(SOURCE, { uri: FILE }), index, {
+      readFile: (path) => files[path],
+      ...(mode === undefined ? {} : { mode })
+    });
+  }
+
+  it('leaves the base layout alone', () => {
+    expect(find(buildFor(undefined), 'oZoom')?.props.piColumnCount).toBe(10);
+  });
+
+  it("lets the object's rule for a mode replace the class's rule for that mode", () => {
+    expect(find(buildFor(22), 'oZoom')?.props.piColumnCount).toBe(6);
+  });
+
+  it("keeps the class's rule for a mode the object says nothing about", () => {
+    // Not 2: the OnShow rule is not registered at construction.
+    expect(find(buildFor(32), 'oZoom')?.props.piColumnCount).toBe(4);
+  });
+});
+
+describe('declared defaults and protected properties', () => {
+  const SOURCE = [
+    'Class cPlacedControl is a cWebForm',
+    '    Procedure Construct_Object',
+    '        Forward Send Construct_Object',
+    '        { WebProperty=Client }',
+    '        Property Integer piRowIndex C_WebDefault',
+    '        { WebProperty=Client }',
+    '        Property String psPlaceholder',
+    '        { WebProperty=Client }',
+    '        Property Boolean pbFlag',
+    '        { WebProperty=ClientProtected }',
+    '        Property Boolean pbRender True',
+    '        { WebProperty=Client }',
+    '        Property Integer piComputed (1 + 2)',
+    '    End_Procedure',
+    'End_Class',
+    '',
+    'Object oView is a cWebView',
+    '    Object oPanel is a cWebPanel',
+    '        Object oPlaced is a cPlacedControl',
+    '        End_Object',
+    '        Object oHidden is a cPlacedControl',
+    '            Set pbRender to False',
+    '        End_Object',
+    '    End_Object',
+    'End_Object',
+    ''
+  ].join('\n');
+
+  it('sends the declared default, so an unplaced grid child keeps piRowIndex -1 (auto)', () => {
+    // df.WebBaseControl starts piRowIndex at 0, which stacks every unplaced child in cell 1/1.
+    expect(classOf(build(SOURCE), 'oPlaced')?.props.piRowIndex).toBe('-1');
+  });
+
+  it("starts a property declared without a default at its type's zero", () => {
+    const props = classOf(build(SOURCE), 'oPlaced')?.props;
+    expect(props?.psPlaceholder).toBe('');
+    expect(props?.pbFlag).toBe('0');
+  });
+
+  it('sends defaults as the strings the server sends, so the browser casts them by its own type', () => {
+    // cWebBaseDEO declares `Integer pbRequired C_WebDefault`; df.WebBaseDEO registers it as tBool.
+    // df.toBool("-1") is false, df.toBool(-1) is true -- a required asterisk on every form.
+    const props = classOf(build(SOURCE), 'oPlaced')?.props;
+    expect(typeof props?.piRowIndex).toBe('string');
+    expect(props?.pbRender).toBe('1');
+  });
+
+  it('leaves out a default that is an expression', () => {
+    expect(classOf(build(SOURCE), 'oPlaced')?.props).not.toHaveProperty('piComputed');
+  });
+
+  it('lets the Construct_Object of a class override an inherited declared default', () => {
+    // cQuietForm sets pbShowLabel to False over cWebForm's declared True.
+    expect(classOf(build(VIEW), 'oCustomerCity')?.props.pbShowLabel).toBe(false);
+    expect(classOf(build(VIEW), 'oCustomerName')?.props.pbShowLabel).toBe('1');
+  });
+
+  it('carries a Set on a ClientProtected property, which pbRender, pbVisible and pbEnabled are', () => {
+    const model = build(SOURCE);
+    expect(classOf(model, 'oHidden')?.props.pbRender).toBe('1');
+    expect(find(model, 'oHidden')?.props.pbRender).toBe(false);
+  });
+});
+
+describe('problems in a class written elsewhere', () => {
+  const WIDGET = 'C:\\ws\\AppSrc\\cTile.pkg';
+  const WIDGET_SOURCE = [
+    'Class cTile is a cWebPanel',
+    '    Procedure Construct_Object',
+    '        Forward Send Construct_Object',
+    '        Object oHelper is a cWebHlper',
+    '        End_Object',
+    '    End_Procedure',
+    'End_Class',
+    ''
+  ].join('\n');
+  const SOURCE = [
+    'Object oView is a cWebView',
+    '    Object oFirst is a cTile',
+    '    End_Object',
+    '    Object oSecond is a cTile',
+    '    End_Object',
+    'End_Object',
+    ''
+  ].join('\n');
+
+  function buildWithWidget() {
+    const index = new SymbolIndex();
+    index.indexFile(LIB, LIBRARY);
+    index.indexFile(CONSTANTS, CONSTANT_SOURCE);
+    index.indexFile(WIDGET, WIDGET_SOURCE);
+    index.indexFile(FILE, SOURCE);
+    const files: Record<string, string> = {
+      [LIB]: LIBRARY,
+      [CONSTANTS]: CONSTANT_SOURCE,
+      [WIDGET]: WIDGET_SOURCE
+    };
+    return buildPreviewModel(parseSource(SOURCE, { uri: FILE }), index, {
+      readFile: (path) => files[path]
+    });
+  }
+
+  it('names the file the problem is in, and reports it once rather than once per instance', () => {
+    const model = buildWithWidget();
+    expect(model.problems).toHaveLength(1);
+    expect(model.problems[0]?.file).toBe(WIDGET);
+    expect(model.problems[0]?.range.start.line).toBe(3);
   });
 });

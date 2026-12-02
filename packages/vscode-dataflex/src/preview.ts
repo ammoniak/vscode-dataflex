@@ -569,16 +569,31 @@ function modeOptionsHtml(mode: ModeName | undefined): string {
 }
 
 /** What the model could not do, listed rather than left to be discovered by squinting. */
-function problemsHtml(problems: { message: string; range: { start: { line: number } } }[]): string {
+function problemsHtml(
+  problems: { message: string; file?: string; range: { start: { line: number } } }[]
+): string {
   if (problems.length === 0) {
     return '';
   }
   const items = problems
-    .map((p) => `<li><span>line ${p.range.start.line + 1}</span> ${escapeHtml(p.message)}</li>`)
+    .map((p) => `<li><span>${escapeHtml(problemWhere(p))}</span> ${escapeHtml(p.message)}</li>`)
     .join('');
   return `<details id="dfpreview-problems"><summary>${problems.length} thing${
     problems.length === 1 ? '' : 's'
   } could not be drawn</summary><ul>${items}</ul></details>`;
+}
+
+/**
+ * Where a problem is, for the list. A problem from a class's own subobject is in that class's
+ * file, and "line 10" alone would send the reader to line 10 of the view. Mirrored in bootstrap.js.
+ */
+function problemWhere(problem: { file?: string; range: { start: { line: number } } }): string {
+  const line = `line ${problem.range.start.line + 1}`;
+  if (problem.file === undefined) {
+    return line;
+  }
+  const name = problem.file.slice(Math.max(problem.file.lastIndexOf('/'), problem.file.lastIndexOf('\\')) + 1);
+  return `${name} ${line}`;
 }
 
 const PAGE_STYLE = `

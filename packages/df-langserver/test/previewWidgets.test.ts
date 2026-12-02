@@ -290,7 +290,9 @@ describe('objects a class declares', () => {
     const model = build(VIEW);
     const tile = find(model, 'oTile');
     const tileClass = model.definition.aClasses.find((entry) => entry.hClassId === tile?.hClassId);
-    expect(tileClass?.props).toEqual({ psWidgetName: 'oTileWidget' });
+    expect(tileClass?.props.psWidgetName).toBe('oTileWidget');
+    // The declared default, not the icon's 200.
+    expect(tileClass?.props.piHeight).toBe('0');
   });
 });
 
@@ -327,7 +329,9 @@ describe('a widget container', () => {
     expect(find(model, 'oPreviewWidgetHost')?.props).toEqual({
       piRowCount: 15,
       piColumnCount: 9,
-      psDefaultRowHeight: '80px'
+      psDefaultRowHeight: '80px',
+      // The declared default, copied like the rest: LoadConfigurationEx copies all four.
+      psDefaultColumnWidth: ''
     });
   });
 

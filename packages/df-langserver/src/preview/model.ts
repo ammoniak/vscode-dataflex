@@ -10,14 +10,18 @@
  * The shape below mirrors what `initJSON` reads, so what this returns can be posted to the webview
  * and handed over unaltered. See `docs/PREVIEW.md`.
  *
- * What is deliberately *not* sent: the declared defaults of every published property. A control
- * class has a hundred or more, the JavaScript class already initialises its own, and pushing ours
- * over the top would be both slow and a way to introduce disagreements that only show up as a
- * control drawn subtly wrong. Only what the source actually says is sent -- the `Set` statements in
- * a class's `Construct_Object`, which is where a class changes a default (`cWebButton` does
- * `Set pbShowLabel to False`), and the `Set` statements in the object itself.
+ * The values follow what the server sends. `cWebObject_mixin.DoSerializeObject` gives each class
+ * entry the default of every published property -- `Client` and `ClientProtected` alike -- and
+ * each object the values it holds. The JavaScript classes initialise their properties too, but not
+ * always to the same thing: `df.WebBaseControl` starts piRowIndex at 0 where `cWebBaseControl`
+ * declares C_WebDefault (-1, auto-place), so leaving the class defaults out drew every unplaced
+ * grid-layout child in the first cell. So a class entry here carries the declared default of each
+ * published property of a plain type, overlaid with the `Set`s its `Construct_Object` makes
+ * (`cWebButton` does `Set pbShowLabel to False`); an object carries the `Set`s written in it.
+ * A default that is an expression rather than a literal or constant is left out, and the
+ * JavaScript class's own value applies.
  */
-import { DfNode, Range, SourceUnit, walk } from '@vscode-dataflex/parser';
+import { DfNode, Range, SourceUnit, TokenKind, lex, walk } from '@vscode-dataflex/parser';
 import { SymbolIndex, argumentTokensBeforeTo, constantValue, valueTokensAfterTo } from '@vscode-dataflex/workspace';
 import { PreviewValue, ValueResolver, coerce } from './values';
 
@@ -26,6 +30,10 @@ interface ClientProperty {
   name: string;
   /** DataFlex declared type, which decides what the value has to be forced to. */
   type?: string;
+  /** True for a `Property` -- which has storage and so a default -- as opposed to a setter/getter. */
+  declared?: boolean;
+  /** The default as written in the `Property` declaration, raw source text. */
+  defaultValue?: string;
 }
 
 /** A class entry, as `initJSON` reads it. */
@@ -56,6 +64,12 @@ export interface PreviewDefinition {
 export interface PreviewProblem {
   message: string;
   range: Range;
+  /**
+   * The file `range` is in, absent for the document being previewed -- the same convention as
+   * `PreviewRange.file`. Set for a problem in a class's own subobjects, which are written in the
+   * class's file, not the view's.
+   */
+  file?: string;
 }
 
 /**
@@ -124,6 +138,11 @@ const HOST_CONTROL_NAME = 'oPreviewControl';
 const WIDGET_CONTAINER_CLASS = 'cWebWidgetContainer';
 const WIDGET_HOST_CLASS = 'cWebWidgetContainerInternal';
 const WIDGET_CLASS = 'cWebWidget';
+/**
+ * The root of every drawable web control, by DataFlex name. An object descending from it with no
+ * JavaScript class is a surprise worth reporting; anything else without one is non-visual.
+ */
+const WEB_UI_OBJECT_CLASS = 'cWebBaseUIObject';
 /** The synthesised internal container's name. Not in anyone's source. */
 const WIDGET_HOST_NAME = 'oPreviewWidgetHost';
 /**
@@ -167,6 +186,49 @@ export function buildPreviewModel(
   return new Builder(unit, index, options).build();
 }
 
+/**
+ * Whether a node under `parents` runs while an object is being constructed: directly in a class
+ * body, or in its `Construct_Object`. Anything in another procedure or function runs later, if
+ * at all. Blocks in between (`If`, `Case`) are not methods and do not change the answer.
+ */
+function runsAtConstruction(parents: readonly DfNode[]): boolean {
+  const method = [...parents]
+    .reverse()
+    .find((p) => p.kind === 'procedure' || p.kind === 'function' || p.kind === 'class');
+  if (method === undefined || method.kind === 'class') {
+    return true;
+  }
+  return method.kind === 'procedure' && method.name?.toLowerCase() === 'construct_object';
+}
+
+/** Declared types whose default the preview sends: the ones `coerce` knows how to force. */
+const PLAIN_TYPES = new Set([
+  'string',
+  'char',
+  'integer',
+  'uinteger',
+  'number',
+  'bigint',
+  'ubigint',
+  'short',
+  'boolean'
+]);
+
+/**
+ * A value in the form the server puts on the wire: every published property goes out as a string
+ * (`ConvertToTransport`, `jsonTypeString`) and the JavaScript side casts it by the type *it*
+ * registered. That matters where the two sides disagree. `cWebBaseDEO` declares
+ * `Integer pbRequired C_WebDefault` and `df.WebBaseDEO` registers it as `tBool`: `df.toBool("-1")`
+ * is false, `df.toBool(-1)` is true, and sending the number drew a required asterisk on every
+ * form in the view.
+ */
+function toTransport(value: PreviewValue): string {
+  if (typeof value === 'boolean') {
+    return value ? '1' : '0';
+  }
+  return String(value);
+}
+
 /** A path or `file:` uri reduced to something two spellings of the same file agree on. */
 function normalizePath(pathOrUri: string): string {
   const withoutScheme = pathOrUri.replace(/^file:\/{2,3}/i, '');
@@ -181,6 +243,8 @@ class Builder {
   private readonly classes: PreviewClass[] = [];
   private readonly ranges: Record<string, PreviewRange> = {};
   private readonly problems: PreviewProblem[] = [];
+  /** Keys of the problems already in `problems`; see `report`. */
+  private readonly reported = new Set<string>();
   /**
    * Classes whose body is being expanded right now, so a cycle terminates.
    *
@@ -189,6 +253,11 @@ class Builder {
    * language server on the way to saying so.
    */
   private readonly expanding = new Set<string>();
+  /** Per class, lower-cased: what `constructionStatements` and `classDefaults` found. */
+  private readonly constructionCache = new Map<string, { node: DfNode; unit: SourceUnit }[]>();
+  private readonly defaultsCache = new Map<string, Record<string, PreviewValue>>();
+  /** Declared default source text -> its value; the same few texts recur across every class. */
+  private readonly defaultValues = new Map<string, PreviewValue | undefined>();
   private nextClassId = 1;
 
   constructor(
@@ -243,28 +312,39 @@ class Builder {
 
     const type = this.jsClassOf(declared.name);
     if (type === undefined) {
-      this.problems.push({
-        message: `${declared.name} is not a web control: no DesignerJSClass tag and no psJSClass, in it or anything it inherits from.`,
-        range: declared.nameRange ?? declared.headerRange
-      });
+      this.report(
+        `${declared.name} is not a web control: no DesignerJSClass tag and no psJSClass, in it or anything it inherits from.`,
+        declared.nameRange ?? declared.headerRange,
+        undefined
+      );
       return undefined;
     }
 
     const viewType = this.jsClassOf(HOST_VIEW_CLASS);
     const panelType = this.jsClassOf(HOST_PANEL_CLASS);
     if (viewType === undefined || panelType === undefined) {
-      this.problems.push({
-        message: `Cannot preview a control on its own: ${HOST_VIEW_CLASS} and ${HOST_PANEL_CLASS} are not in this workspace's index, so there is nothing to host it in.`,
-        range: declared.nameRange ?? declared.headerRange
-      });
+      this.report(
+        `Cannot preview a control on its own: ${HOST_VIEW_CLASS} and ${HOST_PANEL_CLASS} are not in this workspace's index, so there is nothing to host it in.`,
+        declared.nameRange ?? declared.headerRange,
+        undefined
+      );
       return undefined;
     }
 
     const path = [HOST_VIEW_NAME, HOST_PANEL_NAME, HOST_CONTROL_NAME].join('.');
+    // No object body, but the class's own responsive rules still apply for the mode asked for.
+    const props: Record<string, PreviewValue> = {};
+    this.applyResponsive(
+      props,
+      declared.name,
+      undefined,
+      this.unit,
+      this.clientProperties(declared.name)
+    );
     const instance: PreviewObject = {
       sName: HOST_CONTROL_NAME,
       hClassId: this.classIdFor(declared.name, type, this.classDefaults(declared.name)),
-      props: {},
+      props,
       advProps: {},
       // The class's own subobjects, the same as for an instance written in a view -- otherwise a
       // widget previewed on its own is the one place it draws as the empty box it never is.
@@ -317,17 +397,34 @@ class Builder {
 
     const type = this.jsClassOf(node.superClass);
     if (type === undefined) {
-      this.problems.push({
-        message: `${node.name} is a ${node.superClass}, which has no JavaScript class, so it cannot be drawn. Windows controls and non-visual objects have none.`,
-        range: node.nameRange ?? node.headerRange
-      });
+      // Most objects without a JavaScript class are ones the running application does not draw
+      // either -- data dictionaries, server-side helpers -- and are skipped without a word. Only
+      // two cases are worth saying something about: a web control that cannot be drawn, and a
+      // class the index has never heard of, which is a typo or a missing `Use`.
+      const range = node.nameRange ?? node.headerRange;
+      if (this.index.resolveChain(node.superClass).length === 0) {
+        this.report(
+          `${node.name} is a ${node.superClass}, which is not declared anywhere the workspace ` +
+            'index can see -- a typo, or a missing Use -- so it cannot be drawn.',
+          range,
+          file
+        );
+      } else if (this.descendsFrom(node.superClass, WEB_UI_OBJECT_CLASS)) {
+        this.report(
+          `${node.name} is a ${node.superClass}, a web control with no JavaScript class -- no ` +
+            'DesignerJSClass tag and no psJSClass in it or anything it inherits from -- so it ' +
+            'cannot be drawn.',
+          range,
+          file
+        );
+      }
       return undefined;
     }
 
     const object: PreviewObject = {
       sName: node.name,
       hClassId: this.classIdFor(node.superClass, type, this.classDefaults(node.superClass)),
-      props: this.instanceProps(node, node.superClass, unit),
+      props: this.instanceProps(node, node.superClass, unit, file),
       advProps: {},
       aObjs: []
     };
@@ -335,7 +432,7 @@ class Builder {
 
     const children = this.childrenOf(node, node.superClass, unit, file, path);
     if (this.descendsFrom(node.superClass, WIDGET_CONTAINER_CLASS)) {
-      object.aObjs = this.hostWidgets(children, node, node.superClass, object, path);
+      object.aObjs = this.hostWidgets(children, node, node.superClass, object, path, file);
     } else {
       object.aObjs = children.map((child) => child.object);
     }
@@ -433,7 +530,7 @@ class Builder {
         if (node.kind !== 'object') {
           return undefined;
         }
-        if (!this.declaredDirectlyIn(record.name, parents)) {
+        if (!this.declaredDirectlyIn(record.name, parents) || !runsAtConstruction(parents)) {
           return undefined;
         }
         found.push({ node, unit, file });
@@ -441,6 +538,51 @@ class Builder {
         return false;
       });
     }
+    return found;
+  }
+
+  /**
+   * The statements a class and its ancestors run while an instance is being constructed,
+   * base-first, with the file each one is written in.
+   *
+   * That is the class body itself and its `Construct_Object`, and nothing else. A class's other
+   * methods run later, if at all, and usually against data: `cWebForm`'s `AfterAttachDDO` sets
+   * `psInputMode` to "decimal" and then to "numeric" on two branches of a data-type test, and
+   * reading both as defaults gave every form in every view the numeric keyboard hint.
+   *
+   * `End_Construct_Object` is left out on purpose. It runs after the object's own body, so a value
+   * set there would beat the instance's `Set` -- which a class default sent in `aClasses` cannot
+   * express -- and what it does set is almost always computed from the instance.
+   */
+  private constructionStatements(className: string): { node: DfNode; unit: SourceUnit }[] {
+    const key = className.toLowerCase();
+    const cached = this.constructionCache.get(key);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const found: { node: DfNode; unit: SourceUnit }[] = [];
+    for (const record of [...this.index.resolveChain(className)].reverse()) {
+      const unit = this.unitForClass(record);
+      if (unit === undefined) {
+        continue;
+      }
+      walk(unit.root, (node, parents) => {
+        // By verb rather than kind: `Set` parses as a statement, `WebSetResponsive` -- a command
+        // the parser has no grammar for -- as `unknown`, and both carry `verb` and `target`.
+        if (node.verb === undefined || node.target === undefined) {
+          return;
+        }
+        // Only this class's own body -- a file may declare several -- and only the body itself.
+        // A `Set` inside one of the class's own subobjects is that object's: reading
+        // `Set piHeight to 200` from a widget's `Object oModuleIcon is a cWebImage` as a default of
+        // the widget gave every instance of the class the icon's height.
+        if (!this.declaredDirectlyIn(record.name, parents) || !runsAtConstruction(parents)) {
+          return;
+        }
+        found.push({ node, unit });
+      });
+    }
+    this.constructionCache.set(key, found);
     return found;
   }
 
@@ -469,17 +611,18 @@ class Builder {
     node: DfNode,
     className: string,
     wrapper: PreviewObject,
-    path: string
+    path: string,
+    file: string | undefined
   ): PreviewObject[] {
     const hostType = this.jsClassOf(WIDGET_HOST_CLASS);
     if (hostType === undefined) {
-      this.problems.push({
-        message:
-          `${node.name} is a ${node.superClass}, but ${WIDGET_HOST_CLASS} is not in this ` +
+      this.report(
+        `${node.name} is a ${node.superClass}, but ${WIDGET_HOST_CLASS} is not in this ` +
           `workspace's index, so its widgets are drawn directly in it rather than in the grid the ` +
           `running application would lay them out in.`,
-        range: node.nameRange ?? node.headerRange
-      });
+        node.nameRange ?? node.headerRange,
+        file
+      );
       return children.map((child) => child.object);
     }
 
@@ -536,6 +679,26 @@ class Builder {
     }
   }
 
+  /**
+   * Records a problem once.
+   *
+   * A class's subobjects are expanded into every instance of the class, so a problem with one of
+   * them would otherwise be listed once per instance -- the same line of the same package, twice.
+   */
+  private report(message: string, range: Range, file: string | undefined): void {
+    const key = JSON.stringify([
+      message,
+      file === undefined ? '' : normalizePath(file),
+      range.start.line,
+      range.start.character
+    ]);
+    if (this.reported.has(key)) {
+      return;
+    }
+    this.reported.add(key);
+    this.problems.push(file === undefined ? { message, range } : { message, range, file });
+  }
+
   /** Whether a class is, or inherits from, another -- `IsClassOfClass`, off the index. */
   private descendsFrom(className: string, ancestor: string): boolean {
     const wanted = ancestor.toLowerCase();
@@ -570,64 +733,86 @@ class Builder {
    */
   private applyResponsive(
     props: Record<string, PreviewValue>,
-    node: DfNode,
+    className: string,
+    node: DfNode | undefined,
     unit: SourceUnit,
-    client: Map<string, ClientProperty>
+    client: Map<string, ClientProperty>,
+    file?: string
   ): void {
     const mode = this.options.mode;
     if (mode === undefined || mode < 0) {
       return;
     }
 
-    // property -> the winning rule so far
-    const winner = new Map<string, { mode: number; value: PreviewValue }>();
-
-    for (const child of node.children ?? []) {
+    // The class's rules first, then the object's own. `propRule` keeps one rule per property and
+    // mode and replaces its value when the same pair comes again, so an object's rule for a mode
+    // overrides its class's rule for that mode while the class's rules for other modes stand --
+    // `cWebDRReportViewer` sets `piZoom` per mode in its `Construct_Object`, and a view that
+    // writes a tablet zoom of its own keeps the class's phone zoom.
+    const rules = new Map<string, Map<number, PreviewValue>>();
+    const collect = (child: DfNode, childUnit: SourceUnit, owner: DfNode | undefined): void => {
       if (child.verb !== 'websetresponsive' || child.target === undefined) {
-        continue;
+        return;
       }
       if (child.ofObject !== undefined) {
-        continue;
+        return;
       }
       const declared = client.get(child.target.toLowerCase());
       if (declared === undefined) {
-        continue;
+        return;
       }
 
       // `WebSetResponsive <property> <mode> to <value>`: the mode is the last argument before `to`.
-      const args = argumentTokensBeforeTo(unit, child);
+      const args = argumentTokensBeforeTo(childUnit, child);
       const modeToken = args[args.length - 1];
       const ruleMode =
         modeToken === undefined ? undefined : constantValue(this.index, modeToken.text);
-      const value = this.resolver.resolve(valueTokensAfterTo(unit, child));
+      const value = this.resolver.resolve(valueTokensAfterTo(childUnit, child));
 
       if (typeof ruleMode !== 'number' || value === undefined) {
-        this.problems.push({
-          message:
-            `${node.name}: could not work out the responsive rule for ${child.target}, so the ` +
-            'base value is used.',
-          range: child.headerRange
-        });
-        continue;
+        // Reported for the object's own rules only. A class's rule is shared by every instance
+        // and is about a line in a package nobody is editing.
+        if (owner !== undefined) {
+          this.report(
+            `${owner.name}: could not work out the responsive rule for ${child.target}, so the ` +
+              'base value is used.',
+            child.headerRange,
+            file
+          );
+        }
+        return;
       }
-      if (ruleMode > mode) {
-        continue;
-      }
-      const standing = winner.get(declared.name);
-      if (standing === undefined || ruleMode >= standing.mode) {
-        winner.set(declared.name, { mode: ruleMode, value: coerce(value, declared.type) });
-      }
+      const byMode = rules.get(declared.name) ?? new Map<number, PreviewValue>();
+      byMode.set(ruleMode, coerce(value, declared.type));
+      rules.set(declared.name, byMode);
+    };
+
+    for (const statement of this.constructionStatements(className)) {
+      collect(statement.node, statement.unit, undefined);
+    }
+    for (const child of node?.children ?? []) {
+      collect(child, unit, node);
     }
 
-    for (const [name, rule] of winner) {
-      props[name] = rule.value;
+    // `df.WebObject#enforceRule`: the highest rule mode at or below the active one wins.
+    for (const [name, byMode] of rules) {
+      let best: number | undefined;
+      for (const ruleMode of byMode.keys()) {
+        if (ruleMode <= mode && (best === undefined || ruleMode > best)) {
+          best = ruleMode;
+        }
+      }
+      if (best !== undefined) {
+        props[name] = byMode.get(best)!;
+      }
     }
   }
 
   private instanceProps(
     node: DfNode,
     className: string,
-    unit: SourceUnit
+    unit: SourceUnit,
+    file: string | undefined
   ): Record<string, PreviewValue> {
     const client = this.clientProperties(className);
     const props: Record<string, PreviewValue> = {};
@@ -646,16 +831,17 @@ class Builder {
       }
       const value = this.resolver.resolve(valueTokensAfterTo(unit, child));
       if (value === undefined) {
-        this.problems.push({
-          message: `${node.name}: could not work out what ${child.target} is set to, so the class default is used.`,
-          range: child.headerRange
-        });
+        this.report(
+          `${node.name}: could not work out what ${child.target} is set to, so the class default is used.`,
+          child.headerRange,
+          file
+        );
         continue;
       }
       props[declared.name] = coerce(value, declared.type);
     }
 
-    this.applyResponsive(props, node, unit, client);
+    this.applyResponsive(props, className, node, unit, client, file);
     return props;
   }
 
@@ -667,40 +853,80 @@ class Builder {
    * its parent set, which is the order the constructors actually run in.
    */
   private classDefaults(className: string): Record<string, PreviewValue> {
+    const key = className.toLowerCase();
+    const cached = this.defaultsCache.get(key);
+    if (cached !== undefined) {
+      return cached;
+    }
+
     const client = this.clientProperties(className);
     const props: Record<string, PreviewValue> = {};
 
-    for (const record of [...this.index.resolveChain(className)].reverse()) {
-      const unit = this.unitForClass(record);
-      if (unit === undefined) {
-        continue;
+    // First the declared default of every published property, the way the server's class entry
+    // carries them. Without these the JavaScript class's own initial values stand in, and they do
+    // not always agree: `df.WebBaseControl` starts piRowIndex at 0 where `cWebBaseControl` declares
+    // C_WebDefault (-1, auto-place), so every grid-layout child without an explicit row landed in
+    // the first cell on top of the others.
+    for (const property of client.values()) {
+      const value = this.declaredDefault(property);
+      if (value !== undefined) {
+        props[property.name] = value;
       }
-      walk(unit.root, (node, parents) => {
-        if (node.kind !== 'statement' || node.verb !== 'set' || node.target === undefined) {
-          return;
-        }
-        if (node.ofObject !== undefined) {
-          return;
-        }
-        // Only this class's own body -- a file may declare several -- and only the body itself.
-        // A `Set` inside one of the class's own subobjects is that object's: reading
-        // `Set piHeight to 200` from a widget's `Object oModuleIcon is a cWebImage` as a default of
-        // the widget gave every instance of the class the icon's height.
-        if (!this.declaredDirectlyIn(record.name, parents)) {
-          return;
-        }
-        const declared = client.get(node.target.toLowerCase());
-        if (declared === undefined) {
-          return;
-        }
-        const value = this.resolver.resolve(valueTokensAfterTo(unit, node));
-        if (value !== undefined) {
-          props[declared.name] = coerce(value, declared.type);
-        }
-      });
     }
 
+    for (const { node, unit } of this.constructionStatements(className)) {
+      if (node.verb !== 'set' || node.target === undefined || node.ofObject !== undefined) {
+        continue;
+      }
+      const declared = client.get(node.target.toLowerCase());
+      if (declared === undefined) {
+        continue;
+      }
+      const value = this.resolver.resolve(valueTokensAfterTo(unit, node));
+      if (value !== undefined) {
+        props[declared.name] = coerce(value, declared.type);
+      }
+    }
+
+    this.defaultsCache.set(key, props);
     return props;
+  }
+
+  /**
+   * What a `Property` declaration starts the property at, or `undefined` when that cannot be
+   * worked out or is not a plain value.
+   *
+   * A declaration without a default starts at the type's zero -- "", 0 or False -- and the server
+   * sends exactly that, so the preview does too. Types `coerce` does not handle (Handle, Date,
+   * Real, arrays and structs, the last of which travel in advProps anyway) are left to the
+   * JavaScript class.
+   */
+  private declaredDefault(property: ClientProperty): PreviewValue | undefined {
+    if (property.declared !== true) {
+      return undefined;
+    }
+    const type = property.type?.toLowerCase();
+    if (type === undefined || !PLAIN_TYPES.has(type)) {
+      return undefined;
+    }
+    if (property.defaultValue === undefined || property.defaultValue.trim() === '') {
+      return toTransport(
+        coerce(type === 'string' || type === 'char' ? '' : type === 'boolean' ? false : 0, type)
+      );
+    }
+    const key = property.defaultValue;
+    let value = this.defaultValues.get(key);
+    if (!this.defaultValues.has(key)) {
+      const tokens = lex(key).tokens.filter(
+        (token) =>
+          token.kind !== TokenKind.EndOfLine &&
+          token.kind !== TokenKind.EndOfFile &&
+          token.kind !== TokenKind.Comment
+      );
+      value = this.resolver.resolve(tokens);
+      this.defaultValues.set(key, value);
+    }
+    return value === undefined ? undefined : toTransport(coerce(value, type));
   }
 
   /**
@@ -741,10 +967,19 @@ class Builder {
       return cached;
     }
 
+    // `ClientProtected` is serialized exactly like `Client` (`DoSerializeObject` tests for either),
+    // and it is what Web UI declares pbVisible, pbEnabled, pbRender and pbEditable as. Leaving it
+    // out dropped every `Set pbRender to False` in a view, and the hidden control was drawn.
     const properties = new Map<string, ClientProperty>();
     for (const member of this.index.membersOf(className)) {
-      if (member.webProperty === 'Client') {
-        properties.set(member.name.toLowerCase(), { name: member.name, type: member.type });
+      const mode = member.webProperty?.toLowerCase();
+      if (mode === 'client' || mode === 'clientprotected') {
+        properties.set(member.name.toLowerCase(), {
+          name: member.name,
+          type: member.type,
+          ...(member.kind === 'property' ? { declared: true } : {}),
+          ...(member.defaultValue === undefined ? {} : { defaultValue: member.defaultValue })
+        });
       }
     }
     this.clientCache.set(className.toLowerCase(), properties);

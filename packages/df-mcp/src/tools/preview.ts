@@ -90,7 +90,15 @@ export function registerPreviewModel(server: McpServer, session: McpSession): vo
             'be hosted in one. Windows views (.vw) have no client-side counterpart at all.'
         ];
         if (model.problems.length > 0) {
-          lines.push('', 'problems', ...model.problems.map((problem) => `  ${problem.message}`));
+          lines.push(
+            '',
+            'problems',
+            ...model.problems.map(
+              (problem) =>
+                `  ${problem.file === undefined ? '' : `${workspaceRelative(workspace.root, problem.file)} `}` +
+                `${oneBased(problem.range.start.line)}: ${problem.message}`
+            )
+          );
         }
         return toolText(render(lines), refreshed);
       }
@@ -104,12 +112,16 @@ export function registerPreviewModel(server: McpServer, session: McpSession): vo
       lines.push('object', ...columns(outline(model.definition.obj, classes)), '');
 
       if (model.problems.length > 0) {
+        // Not all of them are values: an object with no client-side class is one too.
         lines.push(
-          `${model.problems.length} value(s) could not be read statically and were left at the ` +
-            'class default:',
+          `${model.problems.length} thing(s) could not be drawn as written:`,
           ...model.problems
             .slice(0, 20)
-            .map((problem) => `  ${oneBased(problem.range.start.line)}: ${problem.message}`)
+            .map(
+              (problem) =>
+                `  ${problem.file === undefined ? '' : `${workspaceRelative(workspace.root, problem.file)} `}` +
+                `${oneBased(problem.range.start.line)}: ${problem.message}`
+            )
         );
         if (model.problems.length > 20) {
           lines.push(`  ... ${model.problems.length - 20} more`);
