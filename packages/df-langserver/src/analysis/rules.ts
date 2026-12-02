@@ -12,7 +12,10 @@ export type RuleId =
   | 'duplicate-declaration'
   | 'dead-procedure'
   | 'implicit-global'
-  | 'argument-count';
+  | 'argument-count'
+  | 'missing-use'
+  | 'unresolved-use'
+  | 'dd-class-list';
 
 /** Severity names accepted in settings and as a rule's built-in default. */
 export type SeverityName = 'hint' | 'information' | 'warning';
@@ -92,6 +95,30 @@ export const RULES: readonly RuleInfo[] = [
     title: 'Variable outside a method is an implicit global',
     defaultEnabled: true,
     defaultSeverity: 'warning'
+  },
+  {
+    // The Studio's "External reference to superclass" warning. Needs the include graph of the
+    // whole search path, so it is workspace-only.
+    id: 'missing-use',
+    title: 'Class is used without a Use that loads it',
+    defaultEnabled: true,
+    defaultSeverity: 'warning',
+    workspaceOnly: true
+  },
+  {
+    // What the compiler would also reject, reported without compiling.
+    id: 'unresolved-use',
+    title: 'Use names a file that is not on the search path',
+    defaultEnabled: true,
+    defaultSeverity: 'warning',
+    workspaceOnly: true
+  },
+  {
+    id: 'dd-class-list',
+    title: 'DDClassList.xml does not match the DD classes in the code',
+    defaultEnabled: true,
+    defaultSeverity: 'warning',
+    workspaceOnly: true
   }
 ];
 

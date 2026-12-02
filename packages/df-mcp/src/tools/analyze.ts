@@ -5,9 +5,14 @@ import { z } from 'zod';
 import { parseSource } from '@vscode-dataflex/parser';
 import { readSourceFile } from '@vscode-dataflex/workspace';
 import {
+  IncludeGraph,
   RULES,
   analyze,
   analyzeWorkspace,
+  checkDdClassList,
+  ddFindingsForFile,
+  findClassReferenceProblems,
+  ruleSeverity,
   defaultRuleSettings,
   fileSuppression,
   findArgumentCountMismatches,
@@ -17,7 +22,7 @@ import {
   overridesAncestor,
   suppressionFor
 } from '@vscode-dataflex/langserver/analysis';
-import type { RuleSettings } from '@vscode-dataflex/langserver/analysis';
+import type { RuleId, RuleSettings } from '@vscode-dataflex/langserver/analysis';
 import { DiagnosticSeverity } from 'vscode-languageserver';
 import type { Diagnostic } from 'vscode-languageserver';
 import type { McpSession } from '../session.js';
@@ -136,7 +141,7 @@ export function registerAnalyzeFile(server: McpServer, session: McpSession): voi
       annotations: { readOnlyHint: true, openWorldHint: false }
     },
     async ({ file, rules }) => {
-      const { index, workspace, refreshed } = await session.ensureIndex();
+      const { index, resolver, workspace, refreshed } = await session.ensureIndex();
       const path = resolveInWorkspace(file, workspace.root);
       const text = readSourceFile(path);
       if (text === undefined) {
@@ -175,6 +180,34 @@ export function registerAnalyzeFile(server: McpServer, session: McpSession): voi
             source: 'dataflex',
             code: 'argument-count'
           });
+        }
+      }
+
+      // Workspace rules that can still be answered for one file, given the whole index.
+      const silenced = suppressionFor(unit);
+      const add = (rule: RuleId, range: Diagnostic['range'], message: string): void => {
+        if (settings[rule] === true && !silenced(rule, range)) {
+          diagnostics.push({
+            range,
+            message,
+            severity: ruleSeverity(rule, undefined, DiagnosticSeverity.Hint),
+            source: 'dataflex',
+            code: rule
+          });
+        }
+      };
+      if (settings['missing-use'] === true || settings['unresolved-use'] === true) {
+        const graph = new IncludeGraph(index, resolver);
+        for (const finding of findClassReferenceProblems(unit, path, index, resolver, graph)) {
+          add(finding.rule, finding.range, finding.message);
+        }
+      }
+      if (settings['dd-class-list'] === true && workspace.ddSourcePaths !== undefined) {
+        const check = checkDdClassList(workspace.ddSourcePaths, index, resolver);
+        if (check !== undefined) {
+          for (const finding of ddFindingsForFile(unit, path, check)) {
+            add('dd-class-list', finding.range, finding.message);
+          }
         }
       }
 
@@ -238,6 +271,7 @@ export function registerAnalyzeWorkspace(server: McpServer, session: McpSession)
         severity: DiagnosticSeverity.Hint,
         severityOverrides: {},
         exclude: exclude ?? [],
+        ...(workspace.ddSourcePaths === undefined ? {} : { ddSourcePaths: workspace.ddSourcePaths }),
         ...(rules === undefined ? {} : { rules })
       });
 

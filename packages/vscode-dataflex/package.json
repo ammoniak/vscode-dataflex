@@ -275,6 +275,21 @@
           "default": true,
           "markdownDescription": "Report a variable declared outside any procedure or function -- typically inside an `Object ... End_Object` body, where it looks like per-object state but is actually one program-wide global shared by every object. Reported at **warning** severity regardless of `#dataflex.analysis.severity#`, because it is a correctness hazard rather than untidiness; lower it with `#dataflex.analysis.severityOverrides#` if you disagree. The fix is a `Property` for object state, or `Global_Variable` to declare a global deliberately."
         },
+        "dataflex.analysis.missing-use": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Report a class used as a superclass or mixin that the file does not load with a `Use` -- directly, or through a file it uses -- before the line that names it. Such a file compiles only because an earlier file happened to load the class, and breaks when that order changes. This is the Studio's *External reference to superclass* warning. **Workspace-only**: reported by *DataFlex: Analyze Workspace*, at **warning** severity. Unlike the Studio, it also checks objects declared inside a class body."
+        },
+        "dataflex.analysis.unresolved-use": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Report a `Use` naming a file that is not on the search path. A `Use` inside an `#IF` block is not reported, since that branch may never compile. **Workspace-only**, at **warning** severity."
+        },
+        "dataflex.analysis.dd-class-list": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Compare `DDSrc\\DDClassList.xml` with the data dictionary classes in the code: a DD that manages a table -- itself or through a class it inherits from -- but is not listed; an entry naming a class or file that does not exist; an entry filed under a table the code does not manage. Uses of an unlisted DD are reported too. **Workspace-only**, at **warning** severity."
+        },
         "dataflex.preview.theme": {
           "type": "string",
           "default": "",

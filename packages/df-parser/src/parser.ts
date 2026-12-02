@@ -247,11 +247,17 @@ export function parseSource(text: string, options: ParseOptions = {}): SourceUni
     return { params, returnType };
   };
 
-  /** Extracts the `is a <Class>` clause from an `Object`/`Class` header. */
+  /**
+   * Extracts the `is a <Class>` clause from an `Object`/`Class` header.
+   *
+   * `is an` is the same clause -- `Object oErrors is an Array` -- and is common in the runtime
+   * library. Without it the article was taken for the class name.
+   */
   const parseIsA = (toks: Token[]): { superClass?: string; superClassRange?: Range } => {
     for (let i = 0; i < toks.length; i++) {
       if (eqi(toks[i]!.text, 'is')) {
-        const candidate = eqi(toks[i + 1]?.text ?? '', 'a') ? toks[i + 2] : toks[i + 1];
+        const article = toks[i + 1]?.text ?? '';
+        const candidate = eqi(article, 'a') || eqi(article, 'an') ? toks[i + 2] : toks[i + 1];
         if (isIdent(candidate)) {
           return { superClass: candidate.text, superClassRange: candidate.range };
         }

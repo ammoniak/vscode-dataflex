@@ -40,6 +40,10 @@ describe.skipIf(!hasWebOrder)('df-cli integration', () => {
     // machine, and pinning it made the suite fail the day 27 was installed alongside.
     expect(workspace!.searchPath.some((p) => /DataFlex \d+\.\d+\\Pkg$/i.test(p))).toBe(true);
     expect(workspace!.dependencies.map((d) => d.id)).toContain('DataFlex-dev/Web UI Server');
+    // The workspace's own DD folder, absolute; never a dependency's.
+    expect(workspace!.ddSourcePaths.map((p) => p.toLowerCase())).toEqual([
+      `${WEBORDER}\\DDSrc`.toLowerCase()
+    ]);
   }, 60_000);
 
   it('resolves a Use name to a file inside the package cache', async () => {

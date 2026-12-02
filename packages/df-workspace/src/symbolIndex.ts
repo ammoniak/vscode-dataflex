@@ -39,10 +39,12 @@ export interface Declaration {
   /** True when the owner is an object instance rather than a class declaration. */
   ownerIsObject?: boolean;
   /**
-   * The table a data dictionary manages, from `Set Main_File to <Table>.File_Number`.
+   * The table a data dictionary manages, from `Set Main_File to <Table>.File_Number`, or from
+   * `Set Alias_File to <Table>.File_Number` for an alias DD.
    *
    * Only the managed table, not every table the class opens. Set on the class or object that
-   * declares it, so a hover on `cCustomerDataDictionary` can say `Customer`.
+   * declares it, so a hover on `cCustomerDataDictionary` can say `Customer`. A subclass that only
+   * inherits its table leaves this unset; follow `superClass` to find it.
    */
   mainFile?: string;
   /**
@@ -125,6 +127,14 @@ export interface Declaration {
  * One member of a class: a published property, a property implemented as a setter/getter pair,
  * or a plain method.
  */
+/** One `Use` or `#Include` as written, before it is resolved against the search path. */
+export interface UseReference {
+  /** The name exactly as written, e.g. `Platform\Common\cUtils.pkg`. */
+  name: string;
+  /** Where the name sits, for reporting a `Use` that resolves to nothing. */
+  range: Range;
+}
+
 export interface ClassMember {
   name: string;
   kind: 'property' | 'setter' | 'getter' | 'method';
@@ -358,6 +368,16 @@ export class SymbolIndex {
    * call site is flagged against a signature that no longer exists.
    */
   private readonly fileMtimes = new Map<string, number>();
+  /**
+   * Each file's `Use` and `#Include` names, in source order.
+   *
+   * The include graph is what decides whether a class is *visible* where it is used, as opposed
+   * to merely declared somewhere: a view that names `cMyWebCombo` without using the
+   * package that declares it compiles only because an earlier file happened to load it. Kept here
+   * because the index already parses every file on the search path, and re-parsing the runtime
+   * library to recover its `Use` lines would double the cost of a workspace analysis.
+   */
+  private readonly fileUses = new Map<string, UseReference[]>();
 
   get size(): number {
     return this.byName.size;
@@ -398,6 +418,7 @@ export class SymbolIndex {
     this.fileLiteralWords.clear();
     this.fileGlobalAssignments.clear();
     this.fileMtimes.clear();
+    this.fileUses.clear();
     this.invalidateMemberCaches();
     this.commandNames.clear();
     this.typeNames.clear();
@@ -585,13 +606,17 @@ export class SymbolIndex {
      *
      * `Main_File`, deliberately, and not `Open`: a DD opens every table it touches -- the WebOrder
      * customer DD opens `Customer`, `OrderHeader` and `DFLastID` -- but manages only one.
+     *
+     * `Alias_File` counts too. An alias DD subclasses the DD of the real table and names the alias
+     * table with it, so for that class it is the table it manages -- which is how the Studio's
+     * DD class list files it.
      */
     const mainFileByContainer = new Map<DfNode | undefined, string>();
     walk(unit.root, (node, parents) => {
       if (
         node.kind !== 'statement' ||
         node.verb !== 'set' ||
-        node.target?.toLowerCase() !== 'main_file'
+        (node.target?.toLowerCase() !== 'main_file' && node.target?.toLowerCase() !== 'alias_file')
       ) {
         return;
       }
@@ -599,9 +624,12 @@ export class SymbolIndex {
       if (value === undefined) {
         return;
       }
-      // `Customer.File_Number` -- the table is the part before the dot.
-      const table = value.split('.')[0];
-      if (table === undefined || table.length === 0) {
+      // `Customer.File_Number` -- the table is the part before the dot. Only that form names a
+      // table: the runtime's own `DataDictionary` writes `Set Main_File to iTable` inside a
+      // method, and taking the variable for a table made every DD in the workspace manage
+      // `iTable`.
+      const table = /^(\w+)\.file_number$/i.exec(value.trim())?.[1];
+      if (table === undefined) {
         return;
       }
       const container = [...parents].reverse().find((p) => p.kind === 'object' || p.kind === 'class');
@@ -635,6 +663,12 @@ export class SymbolIndex {
     const fileKey = file.toLowerCase();
     this.fileReferenceCounts.set(fileKey, fileCounts);
     this.filePaths.set(fileKey, file);
+    this.fileUses.set(
+      fileKey,
+      unit.uses
+        .filter((node) => node.name !== undefined && node.name.length > 0)
+        .map((node) => ({ name: node.name!, range: node.nameRange ?? node.headerRange }))
+    );
 
     // Files that could not be fully understood are revisited once the workspace vocabulary is
     // complete; see the second pass in `build`.
@@ -849,6 +883,7 @@ export class SymbolIndex {
     // recorded mtime, and leaving it behind would make `refreshStale` report it as removed on
     // every call.
     this.fileMtimes.delete(key);
+    this.fileUses.delete(key);
 
     // Nothing to remove for a file that was never indexed, which is every file during a fresh
     // build. Without this the class sweep below runs once per file over every class already
@@ -1031,6 +1066,16 @@ export class SymbolIndex {
 
   getClass(name: string): ClassRecord | undefined {
     return this.classes.get(name.toLowerCase());
+  }
+
+  /** The `Use` and `#Include` names a file writes, in source order; empty for an unindexed file. */
+  usesIn(file: string): readonly UseReference[] {
+    return this.fileUses.get(file.toLowerCase()) ?? [];
+  }
+
+  /** Every declaration a file contributes, in source order; empty for an unindexed file. */
+  declarationsIn(file: string): readonly Declaration[] {
+    return this.byFile.get(file.toLowerCase()) ?? [];
   }
 
   /**

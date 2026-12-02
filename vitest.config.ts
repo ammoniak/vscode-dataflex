@@ -66,6 +66,11 @@ export default defineConfig({
         'packages/df-mcp/src/tools/tests.ts',
         'packages/df-mcp/src/tools/previewRender.ts',
         'packages/df-langserver/src/preview/headless.ts',
+        // Process entry point and the run that needs df-cli and a real workspace. What can be
+        // asserted without them -- arguments, fingerprints, the baseline and every report format
+        // -- is tested directly; the run itself is checked against a real workspace by hand.
+        'packages/df-check/src/main.ts',
+        'packages/df-check/src/run.ts',
         // Barrel files: re-exports only.
         'packages/*/src/index.ts',
         'packages/*/src/*/index.ts'

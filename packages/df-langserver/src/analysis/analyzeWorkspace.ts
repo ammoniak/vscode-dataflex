@@ -3,8 +3,10 @@ import { Diagnostic, DiagnosticSeverity } from 'vscode-languageserver';
 import { parseSource } from '@vscode-dataflex/parser';
 import { IncludeResolver, SymbolIndex, readSourceFile } from '@vscode-dataflex/workspace';
 import { AnalyzedFile, AnalyzeWorkspaceResponse } from '../protocol';
-import { analyze, fileSuppression, suppressionFor } from './analyze';
-import { RuleSettings } from './rules';
+import { analyze, fileSuppression, ruleSeverity, suppressionFor } from './analyze';
+import { RuleId, RuleSettings } from './rules';
+import { IncludeGraph, findClassReferenceProblems } from './classReferences';
+import { checkDdClassList, ddFindingsForFile } from './ddClassList';
 import { deadMethodDiagnostics, findDeadMethods } from './deadCode';
 import { findArgumentCountMismatches, makeArityResolver } from './argumentCount';
 import { MethodOwner, overridesAncestor } from './overrides';
@@ -19,6 +21,11 @@ export interface AnalyzeWorkspaceOptions {
   severity: DiagnosticSeverity;
   severityOverrides: Record<string, DiagnosticSeverity>;
   exclude: readonly string[];
+  /**
+   * The workspace's DD source directories, absolute. `dd-class-list` compares the
+   * `DDClassList.xml` in each with the DD classes declared there; absent means it is skipped.
+   */
+  ddSourcePaths?: readonly string[];
   /** An explicit rule list, which is authoritative rather than a filter -- see below. */
   rules?: readonly string[];
 }
@@ -57,6 +64,18 @@ export function analyzeWorkspace(options: AnalyzeWorkspaceOptions): AnalyzeWorks
     index === undefined
       ? undefined
       : makeArityResolver(index, (file) => isWorkspaceOwnedFile(file, root));
+
+  // The include graph is resolved once and shared by every file: most of what a view reaches is
+  // the same runtime library, and resolving it per view would repeat that work hundreds of times.
+  const graph =
+    index !== undefined &&
+    (requestedSettings['missing-use'] === true || requestedSettings['unresolved-use'] === true)
+      ? new IncludeGraph(index, resolver)
+      : undefined;
+  const ddCheck =
+    index !== undefined && requestedSettings['dd-class-list'] === true && options.ddSourcePaths !== undefined
+      ? checkDdClassList(options.ddSourcePaths, index, resolver)
+      : undefined;
 
   const all = ownedFiles(resolver.allSourceFiles(), root);
   const own = all.filter((file) => !isExcluded(file, exclude));
@@ -102,19 +121,33 @@ export function analyzeWorkspace(options: AnalyzeWorkspaceOptions): AnalyzeWorks
 
     // Needs the index to know what a message name resolves to, so it is answered here rather than
     // in `analyze()`, which sees one file at a time.
+    const silenced = suppressionFor(unit);
+    const add = (rule: RuleId, range: Diagnostic['range'], message: string): void => {
+      if (requestedSettings[rule] !== true || silenced(rule, range)) {
+        return;
+      }
+      diagnostics.push({
+        range,
+        message,
+        severity: ruleSeverity(rule, severityOverrides, severity),
+        source: 'dataflex',
+        code: rule
+      });
+    };
     if (requestedSettings['argument-count'] === true && resolveArity !== undefined) {
-      const silenced = suppressionFor(unit);
       for (const finding of findArgumentCountMismatches(unit, resolveArity)) {
-        if (silenced('argument-count', finding.range)) {
-          continue;
-        }
-        diagnostics.push({
-          range: finding.range,
-          message: finding.message,
-          severity: severityOverrides['argument-count'] ?? severity,
-          source: 'dataflex',
-          code: 'argument-count'
-        });
+        add('argument-count', finding.range, finding.message);
+      }
+    }
+    // Both need the include graph of the whole search path, which no single-file pass has.
+    if (graph !== undefined && index !== undefined) {
+      for (const finding of findClassReferenceProblems(unit, file, index, resolver, graph)) {
+        add(finding.rule, finding.range, finding.message);
+      }
+    }
+    if (ddCheck !== undefined) {
+      for (const finding of ddFindingsForFile(unit, file, ddCheck)) {
+        add('dd-class-list', finding.range, finding.message);
       }
     }
 
@@ -135,7 +168,7 @@ export function analyzeWorkspace(options: AnalyzeWorkspaceOptions): AnalyzeWorks
   if (requestedSettings['dead-procedure'] === true && index !== undefined) {
     const analysable = new Set(own.map((file) => file.toLowerCase()));
     const result = findDeadMethods(index, root);
-    const deadSeverity = severityOverrides['dead-procedure'] ?? severity;
+    const deadSeverity = ruleSeverity('dead-procedure', severityOverrides, severity);
 
     const permitted = {
       ...result,
@@ -156,6 +189,29 @@ export function analyzeWorkspace(options: AnalyzeWorkspaceOptions): AnalyzeWorks
       byUri.set(uri, [...existing, ...diagnostics]);
       findings += diagnostics.length;
       byRule['dead-procedure'] = (byRule['dead-procedure'] ?? 0) + diagnostics.length;
+    }
+  }
+
+  // Findings in DDClassList.xml itself. It is not DataFlex source, so it is outside the loop above
+  // and no `df-ignore` comment can reach it; `exclude` still can.
+  if (ddCheck !== undefined) {
+    const ddSeverity = ruleSeverity('dd-class-list', severityOverrides, severity);
+    for (const finding of ddCheck.listFindings) {
+      if (isExcluded(finding.file, exclude)) {
+        continue;
+      }
+      const uri = pathToFileURL(finding.file).toString();
+      const existing = byUri.get(uri) ?? [];
+      existing.push({
+        range: finding.range,
+        message: finding.message,
+        severity: ddSeverity,
+        source: 'dataflex',
+        code: 'dd-class-list'
+      });
+      byUri.set(uri, existing);
+      findings += 1;
+      byRule['dd-class-list'] = (byRule['dd-class-list'] ?? 0) + 1;
     }
   }
 

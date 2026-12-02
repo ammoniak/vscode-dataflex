@@ -14,7 +14,7 @@ export { findWorkspaceFiles, loadWorkspace } from './workspace';
 export type { DfWorkspace, DfProject, DfDependency } from './workspace';
 export { IncludeResolver, DATAFLEX_EXTENSIONS, FIELD_DEFINITION_EXTENSIONS } from './includeResolver';
 export { SymbolIndex, readSourceFile } from './symbolIndex';
-export type { StructField } from './symbolIndex';
+export type { StructField, UseReference } from './symbolIndex';
 export type {
   Declaration,
   ReferenceContext,

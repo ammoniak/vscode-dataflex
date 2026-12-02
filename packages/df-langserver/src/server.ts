@@ -625,6 +625,7 @@ connection.onRequest(AnalyzeWorkspaceRequest, (params?: AnalyzeWorkspaceParams):
     severity: analysisSeverity,
     severityOverrides,
     exclude: analysisExclude,
+    ddSourcePaths: workspace?.getWorkspace()?.ddSourcePaths ?? [],
     ...(params?.rules === undefined ? {} : { rules: params.rules })
   });
 });

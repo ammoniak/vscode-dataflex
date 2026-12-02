@@ -105,6 +105,23 @@ describe('lexer', () => {
     expect(tokens.some((t) => t.text === 'Use')).toBe(true);
   });
 
+  it('reads a doubled quote as two adjacent strings, not an escaped quote', () => {
+    // DataFlex has no quote escaping. The 26.0 compiler, given
+    // `Send Show "x{""r"": ""...""}y"`, passes five arguments: `x{`, `r`, `: `, `...`, `}y`.
+    // A literal quote inside a string is written by delimiting it with the other quote character.
+    const strings = (source: string): string[] =>
+      lex(source).tokens.filter((t) => t.kind === TokenKind.String).map((t) => t.text);
+    expect(strings('Send Show "x{""r"": ""...""}y"')).toEqual([
+      '"x{"',
+      '"r"',
+      '": "',
+      '"..."',
+      '"}y"'
+    ]);
+    expect(strings("Send Show 'it''s'")).toEqual(["'it'", "'s'"]);
+    expect(strings(`Send Show '{"r": "..."}'`)).toEqual([`'{"r": "..."}'`]);
+  });
+
   describe('multi-line string literals', () => {
     it('spans lines for the @"..." form', () => {
       const source = 'Set psTooltipText to (@"[bold]Kunden\n● Total: {kunden}\n● A: {a}")\nEnd_Object\n';

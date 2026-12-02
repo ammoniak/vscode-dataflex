@@ -17,6 +17,9 @@
       "path": "packages/df-mcp"
     },
     {
+      "path": "packages/df-check"
+    },
+    {
       "path": "packages/df-debug"
     }
   ]

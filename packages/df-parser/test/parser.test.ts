@@ -52,6 +52,13 @@ describe('objects and classes', () => {
     expect(cls.kind).toBe('class');
     expect(cls.superClass).toBe('cWebBaseDEO');
   });
+
+  it('reads `is an` as the same clause, not the article as the class', () => {
+    const unit = parse(['Object oErrors is an Array', 'End_Object', ''].join('\n'));
+    const object = child(unit.root, 'oErrors');
+    expect(object.superClass).toBe('Array');
+    expect(object.superClassRange?.start.character).toBe(21);
+  });
 });
 
 describe('properties', () => {

@@ -31,6 +31,7 @@ packages/
   df-coverage/      probe planning, source instrumentation, run session, report.
   df-langserver/    the language server: providers, analysis, workspace ownership.
   df-mcp/           an MCP server: the same index, analysis, tests and preview, for an AI agent.
+  df-check/         dataflex-check: the analysis rules from the command line, for CI. See docs/CHECK.md.
   df-debug/         the debug adapter: DAP, scope rules, presentation. No fs beyond reading source.
   df-debug-host/    C#: the STA host that owns the debugger engine's COM interface.
   vscode-dataflex/  the client: grammar, status bar, tasks, Test Explorer, coverage, debugging.
@@ -265,7 +266,9 @@ findings appear within a moment.
 
   Note that VS Code's own Problems filter box matches message text and file paths, not diagnostic
   codes, so filtering by rule has to happen on this side.
-- **In CI or bulk from the repo:** `npm run analysis-check`.
+- **In a CI pipeline:** `dataflex-check`, a single-file command-line build of the same rules with
+  a baseline and GitLab Code Quality output -- see [docs/CHECK.md](docs/CHECK.md).
+- **In bulk from this repo, to measure a rule:** `npm run analysis-check`.
 
 Each rule is switchable under `dataflex.analysis.*`, and `// df-ignore:<rule>` (or
 `df-ignore:all`) on the finding's line or the line above silences one.
@@ -277,6 +280,15 @@ Each rule is switchable under `dataflex.analysis.*`, and `// df-ignore:<rule>` (
 | `duplicate-declaration` | on | per file | 0 |
 | `unused-parameter` | off | per file | 526 |
 | `dead-procedure` | off | **workspace only** | 6,246 (97% in one generated vendor file) |
+
+Three more workspace-only rules report at **warning** severity. They were measured on a
+774-file application rather than the workspace above:
+
+| Rule | Default | Finds | Findings on the 774-file application |
+|---|---|---|---|
+| `missing-use` | on | a superclass or mixin the file never loads with a `Use` -- the Studio's *External reference to superclass* | 218, every one the Studio reports plus objects inside class bodies, which it skips |
+| `unresolved-use` | on | a `Use` of a file not on the search path, outside `#IF` blocks | 0 |
+| `dd-class-list` | on | `DDClassList.xml` out of step with the DD classes in the code | 7 |
 
 `npm run analysis-check` produces that table with samples. The point is to measure a rule before
 trusting it: a rule that fires constantly on working, shipped code is wrong about the code.

@@ -186,6 +186,30 @@ describe('Main_File', () => {
     expect(indexed(source, 'cB')[0]!.mainFile).toBe('Beta');
   });
 
+  it('takes an alias DD table from Alias_File', () => {
+    const source = [
+      'Class cCustomerAlias is a cCustomerDataDictionary',
+      '    Set Alias_File to CustomerAlias.File_Number',
+      'End_Class'
+    ].join('\n');
+    expect(indexed(source, 'cCustomerAlias')[0]!.mainFile).toBe('CustomerAlias');
+  });
+
+  /**
+   * The runtime's `DataDictionary` sets `Main_File` from a parameter inside a method. Read as a
+   * table, that made every DD in a workspace appear to manage a table called `iTable`.
+   */
+  it('ignores Main_File set from a variable', () => {
+    const source = [
+      'Class DataDictionary is a cObject',
+      '    Procedure Define_Main_File Integer iTable',
+      '        Set Main_File to iTable',
+      '    End_Procedure',
+      'End_Class'
+    ].join('\n');
+    expect(indexed(source, 'DataDictionary')[0]!.mainFile).toBeUndefined();
+  });
+
   it('leaves it unset on a class that declares none', () => {
     const source = ['Class cPlain is a cObject', 'End_Class'].join('\n');
     expect(indexed(source, 'cPlain')[0]!.mainFile).toBeUndefined();

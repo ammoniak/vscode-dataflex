@@ -1,0 +1,19 @@
+{
+  "name": "@vscode-dataflex/check",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Command-line static analysis of a DataFlex workspace, for CI pipelines",
+  "license": "MIT",
+  "type": "module",
+  "main": "./out/index.js",
+  "types": "./out/index.d.ts",
+  "bin": { "dataflex-check": "./dist/dataflex-check.mjs" },
+  "scripts": {
+    "build": "node esbuild.mjs"
+  },
+  "dependencies": {
+    "@vscode-dataflex/langserver": "*",
+    "@vscode-dataflex/parser": "*",
+    "@vscode-dataflex/workspace": "*"
+  }
+}

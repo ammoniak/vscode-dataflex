@@ -5,7 +5,7 @@
  * `providers/index.ts`: the extension is bundled from this package, and widening the root barrel
  * pulls code it never calls into `out/extension.js`.
  */
-export { analyze, fileSuppression, suppressionFor, DIAGNOSTIC_SOURCE } from './analyze';
+export { analyze, fileSuppression, ruleSeverity, suppressionFor, DIAGNOSTIC_SOURCE } from './analyze';
 export { analyzeWorkspace } from './analyzeWorkspace';
 export type { AnalyzeWorkspaceOptions } from './analyzeWorkspace';
 export type { AnalyzeOptions } from './analyze';
@@ -18,3 +18,7 @@ export type { ArgumentCountFinding, ArityIndex, CalleeArity, ResolveArity } from
 export { overridesAncestor, findOverridden } from './overrides';
 export type { MethodOwner, OverriddenMember } from './overrides';
 export { isWorkspaceOwnedFile, ownedFiles, matchesGlob, isExcluded } from './workspaceFiles';
+export { IncludeGraph, findClassReferenceProblems, useNameFor } from './classReferences';
+export type { ClassReferenceFinding, ClassReferenceIndex, UseResolver } from './classReferences';
+export { checkDdClassList, ddFindingsForFile, parseDdClassList } from './ddClassList';
+export type { DdClassListCheck, DdClassListEntry, DdFinding, UnlistedDd } from './ddClassList';

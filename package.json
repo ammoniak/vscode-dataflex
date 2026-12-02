@@ -10,11 +10,12 @@
     "packages/df-coverage",
     "packages/df-langserver",
     "packages/df-mcp",
+    "packages/df-check",
     "packages/df-debug",
     "packages/vscode-dataflex"
   ],
   "scripts": {
-    "build": "tsc --build && npm run build --workspace packages/df-mcp && npm run typecheck --workspace packages/vscode-dataflex && npm run build --workspace packages/vscode-dataflex",
+    "build": "tsc --build && npm run build --workspace packages/df-mcp && npm run build --workspace packages/df-check && npm run typecheck --workspace packages/vscode-dataflex && npm run build --workspace packages/vscode-dataflex",
     "watch": "tsc --build --watch",
     "clean": "tsc --build --clean",
     "test": "vitest run",

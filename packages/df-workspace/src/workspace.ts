@@ -1,5 +1,5 @@
 import { readdirSync, statSync } from 'node:fs';
-import { dirname, join, normalize } from 'node:path';
+import { dirname, isAbsolute, join, normalize } from 'node:path';
 import { runDfCli } from './cli';
 
 /** One buildable project inside a workspace, as reported by `df-cli config --json`. */
@@ -37,6 +37,11 @@ export interface DfWorkspace {
   dependencies: DfDependency[];
   /** Union of every project's `makePath`, de-duplicated, in first-seen order. */
   searchPath: string[];
+  /**
+   * The workspace's own DD source directories, absolute -- `DDSrc` unless the `.sws` says
+   * otherwise. Dependencies' directories are not included: their DDs are someone else's.
+   */
+  ddSourcePaths: string[];
 }
 
 const SWS_EXTENSION = '.sws';
@@ -74,6 +79,7 @@ interface RawDependency {
 
 interface RawConfig {
   name?: string;
+  config?: { ddsrc?: string[] };
   sws?: string;
   fslocation?: string;
   loadedSuccessfully?: boolean;
@@ -130,14 +136,20 @@ export async function loadWorkspace(
     }
   }
 
+  const root = normalize(raw.fslocation ?? dirname(swsPath));
+  const ddSourcePaths = (raw.config?.ddsrc ?? [])
+    .filter((entry) => typeof entry === 'string' && entry.trim().length > 0)
+    .map((entry) => (isAbsolute(entry) ? normalize(entry) : join(root, entry)));
+
   return {
     swsPath: normalize(raw.sws ?? swsPath),
-    root: normalize(raw.fslocation ?? dirname(swsPath)),
+    root,
     name: raw.name ?? '',
     loadedSuccessfully: raw.loadedSuccessfully ?? false,
     isLegacySws: raw.isLegacySws ?? false,
     projects,
     dependencies,
-    searchPath
+    searchPath,
+    ddSourcePaths
   };
 }

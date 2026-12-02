@@ -205,6 +205,15 @@ describe('callArguments', () => {
     expect(call!.imprecise).toBe(false);
   });
 
+  it('counts each piece of a doubled-quote string as its own argument, as the compiler does', () => {
+    // Reported as a false positive on `MktApiSendError ... "{""reason"": ""...""}"`. It is not
+    // one: the 26.0 compiler gives the callee num_arguments = 5 for the string below, so the
+    // fourth parameter receives only `x{` and the rest is dropped.
+    const call = callIn('Procedure Foo\n    Send Show "x{""r"": ""...""}y"\nEnd_Procedure');
+    expect(call!.args).toHaveLength(5);
+    expect(call!.imprecise).toBe(false);
+  });
+
   it('reports nothing for a statement that is not a call', () => {
     const call = callIn('Procedure Foo\n    Move 1 to iX\nEnd_Procedure');
     expect(call).toBeUndefined();

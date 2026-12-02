@@ -84,6 +84,11 @@ export class IncludeResolver {
     this.rebuild();
   }
 
+  /** The search-path directories, normalised, in the order the compiler tries them. */
+  get searchPath(): readonly string[] {
+    return this.directories;
+  }
+
   /** Re-scans every search-path directory. Call after a build or a package install. */
   rebuild(): void {
     this.index.clear();

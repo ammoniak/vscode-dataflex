@@ -30,6 +30,20 @@ const RULE_SEVERITY: ReadonlyMap<string, DiagnosticSeverity> = new Map(
   ])
 );
 
+/**
+ * The severity a finding of `rule` is reported at.
+ *
+ * The user's explicit choice wins; then the rule's own baseline, so a correctness warning is not
+ * quietly demoted by a global default meant for tidiness findings; then that global.
+ */
+export function ruleSeverity(
+  rule: string,
+  overrides: Record<string, DiagnosticSeverity> | undefined,
+  fallback: DiagnosticSeverity | undefined
+): DiagnosticSeverity {
+  return overrides?.[rule] ?? RULE_SEVERITY.get(rule) ?? fallback ?? DiagnosticSeverity.Hint;
+}
+
 /** `// df-ignore:<rule>` on the reported line, or the line above it, silences a finding. */
 const SUPPRESSION = /\/\/\s*df-ignore\s*:\s*([a-z-]+(?:\s*,\s*[a-z-]+)*)/i;
 
@@ -202,13 +216,7 @@ export function analyze(unit: SourceUnit, options: AnalyzeOptions = {}): Diagnos
     if (suppressedForFile?.has(rule) === true) {
       return;
     }
-    // The user's explicit choice wins; then the rule's own baseline, so a correctness warning is
-    // not quietly demoted by a global default meant for tidiness findings; then that global.
-    const severity =
-      options.severityOverrides?.[rule] ??
-      RULE_SEVERITY.get(rule) ??
-      options.severity ??
-      DiagnosticSeverity.Hint;
+    const severity = ruleSeverity(rule, options.severityOverrides, options.severity);
     diagnostics.push({
       range,
       message,
